@@ -878,15 +878,12 @@ func TestTCPServerStartStop(t *testing.T) {
 type lateListener struct {
 	net.Listener
 	closed chan struct{}
-	conns  chan net.Conn
+	conn   net.Conn
 }
 
 func (l *lateListener) Accept() (net.Conn, error) {
 	<-l.closed
-	if conn, ok := <-l.conns; ok {
-		return conn, nil
-	}
-	return nil, net.ErrClosed
+	return l.conn, nil
 }
 
 func (l *lateListener) Close() error {
@@ -900,34 +897,15 @@ func TestTCPServerRejectsConnectionAfterStop(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	l := &lateListener{closed: make(chan struct{}), conns: make(chan net.Conn)}
-	if err := server.Start(l); err != nil {
+	client, conn := net.Pipe()
+	defer client.Close()
+
+	if err := server.Start(&lateListener{closed: make(chan struct{}), conn: conn}); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.Stop(); err != nil {
 		t.Fatal(err)
 	}
-
-	tcp, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tcp.Close()
-
-	client, err := net.Dial("tcp", tcp.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.Close()
-
-	conn, err := tcp.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-
-	l.conns <- conn
-	close(l.conns)
 
 	if err := client.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 		t.Fatal(err)
