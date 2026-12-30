@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"runtime"
 	"testing"
 	"time"
 
@@ -21,7 +22,7 @@ func TestTCPServerWithConcurrentConnections(t *testing.T) {
 		t.Errorf("failed to create server: %v", err)
 	}
 
-	l, err := net.Listen("tcp", ":0")
+	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Error(err)
 	}
@@ -196,7 +197,7 @@ func TestTCPServerCoilsAndDiscreteInputs(t *testing.T) {
 		t.Errorf("failed to create server: %v", err)
 	}
 
-	l, err := net.Listen("tcp", ":0")
+	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Error(err)
 	}
@@ -360,7 +361,7 @@ func TestTCPServerHoldingAndInputRegisters(t *testing.T) {
 		t.Errorf("failed to create server: %v", err)
 	}
 
-	l, err := net.Listen("tcp", ":0")
+	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Error(err)
 	}
@@ -684,7 +685,7 @@ func TestTCPServerRawFunctionCodes(t *testing.T) {
 				t.Fatalf("failed to create server: %v", err)
 			}
 
-			l, err := net.Listen("tcp", ":0")
+			l, err := net.Listen("tcp", "127.0.0.1:0")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -845,5 +846,93 @@ func TestExceptionCodeMapping(t *testing.T) {
 
 	if res := mapErrorToExceptionCode(ExceptionError(0)); res != exServerDeviceFailure {
 		t.Errorf("expected server device failure for exception code 0, got 0x%02x", res)
+	}
+}
+
+func TestTCPServerStartStop(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+
+	server, err := New(new(DummyHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < 100; i++ {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := server.Start(l); err != nil {
+			t.Fatal(err)
+		}
+		if err := server.Stop(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// let the accept goroutines run
+	time.Sleep(10 * time.Millisecond)
+}
+
+// lateListener returns a connection from Accept after it has been closed
+type lateListener struct {
+	net.Listener
+	closed chan struct{}
+	conns  chan net.Conn
+}
+
+func (l *lateListener) Accept() (net.Conn, error) {
+	<-l.closed
+	if conn, ok := <-l.conns; ok {
+		return conn, nil
+	}
+	return nil, net.ErrClosed
+}
+
+func (l *lateListener) Close() error {
+	close(l.closed)
+	return nil
+}
+
+func TestTCPServerRejectsConnectionAfterStop(t *testing.T) {
+	server, err := New(new(DummyHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	l := &lateListener{closed: make(chan struct{}), conns: make(chan net.Conn)}
+	if err := server.Start(l); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Stop(); err != nil {
+		t.Fatal(err)
+	}
+
+	tcp, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tcp.Close()
+
+	client, err := net.Dial("tcp", tcp.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	conn, err := tcp.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	l.conns <- conn
+	close(l.conns)
+
+	if err := client.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Read(make([]byte, 1)); err != io.EOF {
+		t.Errorf("expected connection to be closed, got: %v", err)
 	}
 }

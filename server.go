@@ -216,7 +216,7 @@ func (ms *ModbusServer) Start(l net.Listener) error {
 	}
 	ms.tcpListener = l
 
-	go ms.acceptTCPClients()
+	go ms.acceptTCPClients(l)
 
 	return nil
 }
@@ -246,28 +246,30 @@ func (ms *ModbusServer) Stop() (err error) {
 // Accepts new client connections if the configured connection limit allows it.
 // Each connection is served from a dedicated goroutine to allow for concurrent
 // connections.
-func (ms *ModbusServer) acceptTCPClients() {
+func (ms *ModbusServer) acceptTCPClients(l net.Listener) {
 	var sock net.Conn
 	var err error
 	var accepted bool
 
 	for {
-		sock, err = ms.tcpListener.Accept()
+		sock, err = l.Accept()
 		if err != nil {
 			// if the server has just been stopped, return here
 			ms.lock.Lock()
-			if ms.tcpListener == nil {
-				ms.lock.Unlock()
+			stopped := ms.tcpListener != l
+			ms.lock.Unlock()
+			if stopped || errors.Is(err, net.ErrClosed) {
 				return
 			}
-			ms.lock.Unlock()
 			ms.logger.Warningf("failed to accept client connection: %v", err)
 			continue
 		}
 
 		ms.lock.Lock()
+		// the server may have been stopped since the connection was accepted
+		stopped := ms.tcpListener != l
 		// apply a connection limit
-		if ms.MaxClients == 0 || uint(len(ms.tcpClients)) < ms.MaxClients {
+		if !stopped && (ms.MaxClients == 0 || uint(len(ms.tcpClients)) < ms.MaxClients) {
 			accepted = true
 			// add the new client connection to the pool
 			ms.tcpClients = append(ms.tcpClients, sock)
@@ -280,7 +282,9 @@ func (ms *ModbusServer) acceptTCPClients() {
 			// spin a client handler goroutine to serve the new client
 			go ms.handleTCPClient(sock)
 		} else {
-			ms.logger.Warningf("max. number of concurrent connections reached, rejecting %v", sock.RemoteAddr())
+			if !stopped {
+				ms.logger.Warningf("max. number of concurrent connections reached, rejecting %v", sock.RemoteAddr())
+			}
 			// discard the connection
 			sock.Close()
 		}
