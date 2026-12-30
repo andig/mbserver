@@ -936,3 +936,35 @@ func TestTCPServerRejectsConnectionAfterStop(t *testing.T) {
 		t.Errorf("expected connection to be closed, got: %v", err)
 	}
 }
+
+func TestTCPServerReadQuantityExceptions(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	server, err := New(new(tcpTestHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Start(l); err != nil {
+		t.Fatal(err)
+	}
+	defer server.Stop()
+
+	for fc, limit := range map[uint8]uint16{
+		fcReadCoils:            2000,
+		fcReadDiscreteInputs:   2000,
+		fcReadHoldingRegisters: 125,
+		fcReadInputRegisters:   125,
+	} {
+		for _, quantity := range []uint16{0, limit + 1, 0xffff} {
+			req := []byte{fc, 0, 0, byte(quantity >> 8), byte(quantity)}
+			want := []byte{fc | 0x80, exIllegalDataValue}
+
+			if got := rawExchange(t, l.Addr().String(), 9, req); !bytes.Equal(got, want) {
+				t.Errorf("function 0x%02x quantity %d: expected %x, got: %x", fc, quantity, want, got)
+			}
+		}
+	}
+}
