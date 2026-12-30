@@ -216,7 +216,7 @@ func (ms *ModbusServer) Start(l net.Listener) error {
 	}
 	ms.tcpListener = l
 
-	go ms.acceptTCPClients()
+	go ms.acceptTCPClients(l)
 
 	return nil
 }
@@ -246,26 +246,32 @@ func (ms *ModbusServer) Stop() (err error) {
 // Accepts new client connections if the configured connection limit allows it.
 // Each connection is served from a dedicated goroutine to allow for concurrent
 // connections.
-func (ms *ModbusServer) acceptTCPClients() {
+func (ms *ModbusServer) acceptTCPClients(l net.Listener) {
 	var sock net.Conn
 	var err error
 	var accepted bool
 
 	for {
-		sock, err = ms.tcpListener.Accept()
+		sock, err = l.Accept()
 		if err != nil {
 			// if the server has just been stopped, return here
 			ms.lock.Lock()
-			if ms.tcpListener == nil {
-				ms.lock.Unlock()
+			stopped := ms.tcpListener != l
+			ms.lock.Unlock()
+			if stopped || errors.Is(err, net.ErrClosed) {
 				return
 			}
-			ms.lock.Unlock()
 			ms.logger.Warningf("failed to accept client connection: %v", err)
 			continue
 		}
 
 		ms.lock.Lock()
+		// the server may have been stopped since the connection was accepted
+		if ms.tcpListener != l {
+			ms.lock.Unlock()
+			sock.Close()
+			return
+		}
 		// apply a connection limit
 		if ms.MaxClients == 0 || uint(len(ms.tcpClients)) < ms.MaxClients {
 			accepted = true
@@ -338,7 +344,7 @@ func (ms *ModbusServer) handleTransport(t transport, clientAddr string) {
 			// ensure the reply never exceeds the maximum PDU length and we
 			// never read past 0xffff
 			if quantity > 2000 || quantity == 0 {
-				err = ErrProtocolError
+				err = ErrIllegalDataValue
 				break
 			}
 			if uint32(addr)+uint32(quantity)-1 > 0xffff {
@@ -516,7 +522,7 @@ func (ms *ModbusServer) handleTransport(t transport, clientAddr string) {
 			// ensure the reply never exceeds the maximum PDU length and we
 			// never read past 0xffff
 			if quantity > 0x007d || quantity == 0 {
-				err = ErrProtocolError
+				err = ErrIllegalDataValue
 				break
 			}
 			if uint32(addr)+uint32(quantity)-1 > 0xffff {
